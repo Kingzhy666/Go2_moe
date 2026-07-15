@@ -16,7 +16,7 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
+from isaaclab.sensors import ContactSensorCfg
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
@@ -65,15 +65,7 @@ class Go2SceneCfg(InteractiveSceneCfg):
     )
     # robots
     robot: ArticulationCfg = UNITREE_GO2_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
-    # sensors
-    # height_scanner = RayCasterCfg(
-    #     prim_path="{ENV_REGEX_NS}/Robot/base",
-    #     offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
-    #     ray_alignment="yaw",
-    #     pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=[1.6, 1.0]),
-    #     debug_vis=False,
-    #     mesh_prim_paths=["/World/ground"],
-    # )
+    # 平地 V2 不使用高度扫描器；多地形版本在 terrains_env_cfg.py 中启用它。
     height_scanner = None
     contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True)
     # lights
@@ -173,7 +165,7 @@ class ObservationsCfg:
         """Observations for policy group."""
 
         # observation terms (order preserved)
-        base_lin_vel = ObsTerm(func=mdp.base_lin_vel, noise=Unoise(n_min=-0.1, n_max=0.1))
+        # 普通 Go2-Flat-v0 同样不把仿真线速度交给可部署 Actor。
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel, noise=Unoise(n_min=-0.2, n_max=0.2))
         projected_gravity = ObsTerm(
             func=mdp.projected_gravity,
@@ -183,14 +175,6 @@ class ObservationsCfg:
         joint_pos = ObsTerm(func=mdp.joint_pos_rel, noise=Unoise(n_min=-0.01, n_max=0.01))
         joint_vel = ObsTerm(func=mdp.joint_vel_rel, noise=Unoise(n_min=-1.5, n_max=1.5))
         actions = ObsTerm(func=mdp.last_action)
-        # height_scan = ObsTerm(
-        #     func=mdp.height_scan,
-        #     params={"sensor_cfg": SceneEntityCfg("height_scanner")},
-        #     noise=Unoise(n_min=-0.1, n_max=0.1),
-        #     clip=(-1.0, 1.0),
-        # )
-        height_scan = None
-
         def __post_init__(self):
             self.enable_corruption = True
             self.concatenate_terms = True
@@ -201,13 +185,15 @@ class ObservationsCfg:
 
 @configclass
 class _ActorProprioceptionCfg(ObsGroup):
-    """MoE Actor 的单帧身体感觉，共 48 维。
+    """MoE Actor 的单帧身体感觉，共 45 维。
 
-    3(线速度) + 3(角速度) + 3(重力方向) + 3(速度指令) +
-    12(关节位置) + 12(关节速度) + 12(上一动作) = 48。
+    3(角速度) + 3(重力方向) + 3(速度指令) +
+    12(关节位置) + 12(关节速度) + 12(上一动作) = 45。
+
+    故意不包含 ``base_lin_vel``。仿真中可以直接读取线速度，但实机上若没有
+    状态估计器就不能可靠获得它；Actor 从训练到部署都只使用这里可获取的量。
     """
 
-    base_lin_vel = ObsTerm(func=mdp.base_lin_vel, noise=Unoise(n_min=-0.1, n_max=0.1))
     base_ang_vel = ObsTerm(func=mdp.base_ang_vel, noise=Unoise(n_min=-0.2, n_max=0.2))
     projected_gravity = ObsTerm(func=mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05))
     velocity_commands = ObsTerm(func=mdp.generated_commands, params={"command_name": "base_velocity"})
@@ -222,28 +208,24 @@ class _ActorProprioceptionCfg(ObsGroup):
 
 @configclass
 class MoEObservationsCfg:
-    """把 Actor 的历史/当前输入分开，并单独提供 Critic 的特权观测。
-
-    环境实际输出三个 key：actor_history、actor_current、critic。PPO 配置会把前两个
-    合称为逻辑上的 policy 输入；因此这里没有名为 policy 的字段是刻意设计。
-    """
+    """三个观测组：Actor 历史 ``policy``、Actor 当前帧 ``single_obs``、Critic。"""
 
     @configclass
-    class ActorHistoryCfg(_ActorProprioceptionCfg):
+    class PolicyCfg(_ActorProprioceptionCfg):
         def __post_init__(self):
             super().__post_init__()
-            # 缓冲区包含当前控制帧：10 帧 × 48 维 = 480 维，专门送入 MoE Encoder。
+            # 10 帧 × 45 维 = 450 维，专门送入 MoE Encoder，提供步态相位和运动趋势。
             self.history_length = 10
             self.flatten_history_dim = True
 
     @configclass
-    class ActorCurrentCfg(_ActorProprioceptionCfg):
-        # 不设置 history_length，所以这里只有最新的 1 帧、48 维观测。
+    class SingleObsCfg(_ActorProprioceptionCfg):
+        # 不设置 history_length，所以这里只有最新的 1 帧、45 维可部署本体观测。
         pass
 
     @configclass
     class CriticCfg(ObsGroup):
-        # 与 Actor 同类的当前状态，但不加噪声：这是训练用的“更干净答案”。
+        # Critic 训练时可使用真实线速度；它不参与 Actor 推理，因此不会破坏 sim-to-real。
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel)
         projected_gravity = ObsTerm(func=mdp.projected_gravity)
@@ -251,10 +233,11 @@ class MoEObservationsCfg:
         joint_pos = ObsTerm(func=mdp.joint_pos_rel)
         joint_vel = ObsTerm(func=mdp.joint_vel_rel)
         actions = ObsTerm(func=mdp.last_action)
-        # 以下是仿真可直接读取、真实机器人不一定能完美获得的特权信息。
-        # 它们只给 Critic 辅助学习，绝不进入 Actor，因此部署 Actor 时不会依赖它们。
-        root_lin_vel_w = ObsTerm(func=mdp.root_lin_vel_w)
-        base_pos_z = ObsTerm(func=mdp.base_pos_z)
+        # 加速度和实际施加的关节力矩有助于 Critic 更准确评估“当前状态是否稳定”。
+        # 这两项也是训练特权信息，绝不会传入 Actor。
+        joint_acc = ObsTerm(func=mdp.joint_acc)
+        joint_torque = ObsTerm(func=mdp.joint_effort)
+        # 接触力只给 Critic；四只脚各有 x/y/z 三个分量，共 12 维。
         foot_contact_forces = ObsTerm(
             func=mdp.foot_contact_forces,
             params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
@@ -264,9 +247,10 @@ class MoEObservationsCfg:
             self.enable_corruption = False
             self.concatenate_terms = True
 
-    actor_history: ActorHistoryCfg = ActorHistoryCfg()
-    actor_current: ActorCurrentCfg = ActorCurrentCfg()
+    # 环境实际输出的三个 key。名称与论文/部署习惯一致：policy、critic、single_obs。
+    policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+    single_obs: SingleObsCfg = SingleObsCfg()
 
 
 @configclass
@@ -368,7 +352,6 @@ class RewardsCfg:
         params={
             "target_height": 0.38,
             "asset_cfg": SceneEntityCfg("robot"),
-            # "sensor_cfg": SceneEntityCfg("height_scanner"),
         },
     )
     feet_slip = RewTerm(
@@ -383,7 +366,25 @@ class RewardsCfg:
 
 @configclass
 class MoEFlatRewardsCfg(RewardsCfg):
-    """V2 仅额外约束髋关节，避免 MoE 验证时混入太多奖励改动。"""
+    """平地 MoE 的自然步态软约束：不指定步态，只减少拖脚和突变动作。"""
+
+    # 二阶动作差分：限制“动作变化趋势”突然折返，和已有 action_rate_l2 互补。
+    # 权重低于 action_rate_l2，避免平地起步或加速时动作被过度压平。
+    action_smoothness_l2 = RewTerm(func=mdp.ActionSmoothnessL2, weight=-0.002)
+
+    # 脚接近地面时快速水平摆动会被惩罚，鼓励先抬脚、再向前摆，减少拖脚。
+    # 平地没有 height scanner，奖励函数已按 world z=0 的平面安全处理。
+    feet_regulation = RewTerm(
+        func=mdp.feet_regulation,
+        weight=-0.02,
+        params={
+            "base_height_target": 0.38,
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
+        },
+    )
+
+    # 小的功率惩罚减少暴力蹬地和无意义的大幅摆腿；不是让机器人“尽量不动”。
+    joint_power = RewTerm(func=mdp.joint_power, weight=-1.0e-5)
 
     hip_joint_deviation_l1 = RewTerm(
         # 惩罚髋关节偏离默认站姿太多；权重很小，不会要求机器人完全不摆腿。
@@ -391,6 +392,14 @@ class MoEFlatRewardsCfg(RewardsCfg):
         weight=-0.05,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint")},
     )
+
+    # 大腿/小腿只做比髋关节更轻的约束，保留正常屈膝和迈步所需的活动范围。
+    thigh_calf_joint_deviation_l1 = RewTerm(
+        func=mdp.joint_deviation_l1,
+        weight=-0.01,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*_(thigh|calf)_joint")},
+    )
+
 
 @configclass
 class TerminationsCfg:

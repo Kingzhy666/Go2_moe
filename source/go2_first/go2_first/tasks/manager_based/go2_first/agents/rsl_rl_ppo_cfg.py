@@ -47,8 +47,9 @@ class MoEActorCriticCfg(RslRlPpoActorCriticCfg):
     # 四个专家最终都输出同样大小的 32 维“历史摘要”。
     latent_dim: int = 32
     moe_hidden_dims: list[int] = [256, 128]
-    history_obs_group: str = "actor_history"
-    current_obs_group: str = "actor_current"
+    # ``policy`` 是 10 帧历史；``single_obs`` 是当前 1 帧可部署观测。
+    history_obs_group: str = "policy"
+    current_obs_group: str = "single_obs"
 
 
 @configclass
@@ -56,10 +57,10 @@ class MoEFlatPPORunnerCfg(PPORunnerCfg):
     """V2 平地 MoE 的训练参数。"""
 
     experiment_name = "go2_moe_flat_v2"
-    # 左边的 policy/critic 是 PPO 的逻辑角色名；右边才是环境实际输出的观测组名。
-    # policy 并非一个环境 group，而是 actor_history 与 actor_current 的组合。
+    # 左边是 PPO 的逻辑角色名，右边是环境实际输出的观测组名。
+    # Actor 同时接收 10 帧 ``policy`` 和当前帧 ``single_obs``。
     obs_groups = {
-        "policy": ["actor_history", "actor_current"],
+        "policy": ["policy", "single_obs"],
         "critic": ["critic"],
     }
     policy = MoEActorCriticCfg(
@@ -67,8 +68,16 @@ class MoEFlatPPORunnerCfg(PPORunnerCfg):
         # 是否进行归一化
         actor_obs_normalization=True,
         critic_obs_normalization=True,
-        # Actor 真正收到的是 32 维 latent + 48 维当前观测 = 80 维。
+        # V0、V1 的 Actor 都是：32 维 latent + 45 维当前观测 = 77 维。
+        # V1 的 height_scan 仅属于 Critic，不会改变 Actor 网络输入大小。
         actor_hidden_dims=[256, 128],
         critic_hidden_dims=[512, 256, 128],
         activation="elu",
     )
+
+
+@configclass
+class MoETerrainPPORunnerCfg(MoEFlatPPORunnerCfg):
+    """多地形 + height scan 的 MoE 训练配置；这是全新训练，不恢复 V2 checkpoint。"""
+
+    experiment_name = "go2_moe_terrain_v0"

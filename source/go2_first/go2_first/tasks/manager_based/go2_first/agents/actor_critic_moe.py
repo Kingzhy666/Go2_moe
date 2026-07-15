@@ -2,8 +2,8 @@
 
 可以把这个文件理解为策略网络本体：
 
-    最近 10 帧身体感觉 (480 维) -> 4 个专家 + 门控 -> 32 维摘要
-    32 维摘要 + 当前身体感觉 (48 维) -> Actor MLP -> 12 个关节动作
+    最近 10 帧可部署本体感觉 (450 维) -> 4 个专家 + 门控 -> 32 维摘要
+    32 维摘要 + 当前身体感觉 (45 维) -> Actor MLP -> 12 个关节动作
 
 Actor 从不读取 ``critic`` 观测；Critic 则是独立的普通 MLP，可以读取仿真
 中的特权信息来帮助 PPO 学习打分。这不意味着部署时需要特权信息：部署只用 Actor。
@@ -35,7 +35,7 @@ class MoEEncoder(nn.Module):
         super().__init__()
         # 门控网络只输出“该多相信每个专家多少”的分数，长度等于专家数。
         self.gate = MLP(input_dim, num_experts, hidden_dims, activation)
-        # 四个专家结构相同、参数不同；每个专家都把 480 维历史压缩到 32 维。
+        # 四个专家结构相同、参数不同；每个专家都把 450 维历史压缩到 32 维。
         self.experts = nn.ModuleList(
             [MLP(input_dim, latent_dim, hidden_dims, activation) for _ in range(num_experts)]
         )
@@ -67,8 +67,8 @@ class ActorCriticMoE(nn.Module):
         moe_hidden_dims: list[int] | tuple[int, ...] = (256, 128),
         num_experts: int = 4,
         latent_dim: int = 32,
-        history_obs_group: str = "actor_history",
-        current_obs_group: str = "actor_current",
+        history_obs_group: str = "policy",
+        current_obs_group: str = "single_obs",
         activation: str = "elu",
         init_noise_std: float = 1.0,
         noise_std_type: str = "scalar",
@@ -88,7 +88,7 @@ class ActorCriticMoE(nn.Module):
         if noise_std_type != "scalar" or state_dependent_std:
             raise ValueError("ActorCriticMoE V2 supports scalar, state-independent action noise only.")
 
-        # 保存环境观测组的名字；它们来自 velocity_env_cfg.py。
+        # 保存环境观测组的名字：policy 为历史，single_obs 为当前帧。
         self.history_obs_group = history_obs_group
         self.current_obs_group = current_obs_group
         self.critic_obs_groups = obs_groups["critic"]
@@ -104,10 +104,10 @@ class ActorCriticMoE(nn.Module):
         self.critic_obs_normalization = critic_obs_normalization
         self.critic_obs_normalizer = EmpiricalNormalization(critic_dim) if critic_obs_normalization else nn.Identity()
 
-        # Actor 路径：480 维历史 -> MoE -> 32 维，再和当前 48 维拼起来。
+        # Actor 路径：450 维历史 -> MoE -> 32 维，再和当前 45 维拼起来。
         self.moe_encoder = MoEEncoder(history_dim, latent_dim, num_experts, moe_hidden_dims, activation)
         self.actor = MLP(latent_dim + current_dim, num_actions, actor_hidden_dims, activation)
-        # Critic 路径完全不走 MoE：64 维 critic 观测直接预测一个标量 V(s)。
+        # Critic 路径完全不走 MoE：维度由实际特权观测自动确定，直接预测标量 V(s)。
         self.critic = MLP(critic_dim, 1, critic_hidden_dims, activation)
         # PPO 在训练时会围绕 Actor 均值采样动作；std 是这份探索噪声的大小。
         self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
@@ -141,7 +141,7 @@ class ActorCriticMoE(nn.Module):
         return self.distribution.entropy().sum(dim=-1)
 
     def _actor_inputs(self, obs: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
-        # 从环境返回的三个观测组中，只取 Actor 被允许使用的两个。
+        # 从环境返回的 policy / critic / single_obs 中，只取 Actor 被允许使用的两个。
         history = obs[self.history_obs_group]
         current = obs[self.current_obs_group]
         normalized = self.actor_obs_normalizer(torch.cat((history, current), dim=-1))

@@ -1,0 +1,45 @@
+################################################################################
+                          Learning iteration 999/1000                            
+
+                            Total steps: 196608000 
+                       Steps per second: 28487 
+                        Collection time: 6.637s 
+                          Learning time: 0.265s 
+                        Mean value loss: 0.0013
+                    Mean surrogate loss: -0.0014
+                      Mean entropy loss: -0.9952
+                            Mean reward: 40.68
+                    Mean episode length: 1000.00
+                  Mean action noise std: 0.22
+    Episode_Reward/track_lin_vel_xy_exp: 1.4748
+     Episode_Reward/track_ang_vel_z_exp: 0.7350
+            Episode_Reward/lin_vel_z_l2: -0.0099
+           Episode_Reward/ang_vel_xy_l2: -0.0133
+          Episode_Reward/dof_torques_l2: -0.0019
+              Episode_Reward/dof_acc_l2: -0.0248
+          Episode_Reward/action_rate_l2: -0.0189
+    Episode_Reward/action_smoothness_l2: -0.0301
+           Episode_Reward/feet_air_time: -0.0017
+      Episode_Reward/undesired_contacts: 0.0000
+     Episode_Reward/flat_orientation_l2: -0.0049
+          Episode_Reward/dof_pos_limits: -0.0000
+             Episode_Reward/base_height: -0.0117
+               Episode_Reward/feet_slip: -0.0044
+         Episode_Reward/feet_regulation: -0.0085
+             Episode_Reward/joint_power: -0.0007
+  Episode_Reward/hip_joint_deviation_l1: -0.0252
+Episode_Reward/thigh_calf_joint_deviation_l1: -0.0145
+          Curriculum/lin_vel_cmd_levels: 1.0000
+              Curriculum/terrain_levels: 5.9378
+     Metrics/base_velocity/error_vel_xy: 0.1003
+    Metrics/base_velocity/error_vel_yaw: 0.1137
+           Episode_Termination/time_out: 0.9984
+       Episode_Termination/base_contact: 0.0016
+--------------------------------------------------------------------------------
+                         Iteration time: 6.90s
+                           Time elapsed: 01:59:57
+                                    ETA: 00:00:00
+
+Training time: 7222.96 seconds
+
+这次训练调整了go2姿态的奖励函数，还有就是num_envs=8192。能够上矮楼梯还有复杂地形，表现还不错
