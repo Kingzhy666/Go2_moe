@@ -1,0 +1,50 @@
+################################################################################
+                          Learning iteration 3996/3997                           
+
+                            Total steps: 196608000 
+                       Steps per second: 25411 
+                        Collection time: 6.776s 
+                          Learning time: 0.961s 
+                        Mean value loss: 0.0222
+                    Mean surrogate loss: -0.0070
+                      Mean entropy loss: 0.5889
+          Mean moe/expert_0_weight loss: 0.2099
+            Mean moe/expert_0_top1 loss: 0.3414
+          Mean moe/expert_1_weight loss: 0.3862
+            Mean moe/expert_1_top1 loss: 0.3926
+          Mean moe/expert_2_weight loss: 0.2510
+            Mean moe/expert_2_top1 loss: 0.1965
+          Mean moe/expert_3_weight loss: 0.1529
+            Mean moe/expert_3_top1 loss: 0.0695
+             Mean moe/gate_entropy loss: 0.6636
+          Mean moe/gate_confidence loss: 0.5831
+                            Mean reward: 55.56
+                    Mean episode length: 1000.00
+                  Mean action noise std: 0.26
+        Episode_Reward/track_lin_vel_xy: 1.8264
+         Episode_Reward/track_ang_vel_z: 0.9371
+       Episode_Reward/energy_new_actual: 0.7418
+    Episode_Reward/base_linear_velocity: -4.7389
+   Episode_Reward/base_angular_velocity: -0.0274
+     Episode_Reward/flat_orientation_l2: -0.0106
+  Episode_Reward/hip_joint_deviation_l1: -0.0244
+           Episode_Reward/joint_torques: -0.0345
+               Episode_Reward/joint_vel: -0.0113
+               Episode_Reward/joint_acc: -0.0916
+             Episode_Reward/action_rate: -0.0421
+               Episode_Reward/feet_slip: -0.0174
+          Episode_Reward/dof_pos_limits: -0.0022
+      Episode_Reward/undesired_contacts: -0.0340
+             Episode_Reward/base_height: -0.0012
+          Curriculum/lin_vel_cmd_levels: 2.5000
+              Curriculum/terrain_levels: 5.8883
+     Metrics/base_velocity/error_vel_xy: 0.5074
+    Metrics/base_velocity/error_vel_yaw: 0.2156
+           Episode_Termination/time_out: 0.9957
+       Episode_Termination/base_contact: 0.0043
+--------------------------------------------------------------------------------
+                         Iteration time: 7.74s
+                           Time elapsed: 02:14:56
+                                    ETA: 00:00:00
+
+Training time: 8120.83 seconds

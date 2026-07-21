@@ -57,3 +57,27 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:MoETerrainPPORunnerCfg",
     },
 )
+
+gym.register(
+    # 加入 AER 奖励聚合框架，其余配置与 Go2-MOE-v1 保持一致。
+    id="Go2-MOE-v2",
+    entry_point=f"{__name__}.aer_env:MoEAeRManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        # AER 运行时在 aer_env.py，地形与奖励配置在 terrains_aer_env_cfg.py。
+        "env_cfg_entry_point": f"{__name__}.terrains_aer_env_cfg:Go2MoETerrainAEREnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:MoETerrainPPORunnerCfg",
+    },
+)
+
+gym.register(
+    # 加入 AER 奖励聚合框架，其余配置与 Go2-MOE-v1 保持一致。
+    id="Go2-MOE-Parkour-v0",
+    entry_point=f"{__name__}.aer_env:MoEAeRManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        # AER 运行时在 aer_env.py，地形与奖励配置在 terrains_aer_env_cfg.py。
+        "env_cfg_entry_point": f"{__name__}.terrains_aer_env_cfg:Go2MoETerrainAEREnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:MoETerrainPPORunnerCfg",
+    },
+)

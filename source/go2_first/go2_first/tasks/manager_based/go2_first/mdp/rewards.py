@@ -9,13 +9,72 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from isaaclab.assets import Articulation
+from isaaclab.assets import Articulation, RigidObject
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.utils.math import wrap_to_pi
 from isaaclab.sensors import ContactSensor, RayCaster
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
+
+
+
+def _get_base_height(
+    env: ManagerBasedRLEnv,
+    base_height_target: float,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    sensor_cfg: SceneEntityCfg | None = None,
+) -> torch.Tensor:
+    """Estimate base height above ground.
+
+    If a height scanner is provided, this returns:
+        base_height = base_z - estimated_ground_z
+
+    Otherwise, it falls back to the world-frame root height, which matches the flat-ground
+    interpretation used by Gym-style rewards.
+
+    Invalid ray scans preserve the previous behavior by falling back to
+    ``estimated_ground_z = base_z - base_height_target``, which makes
+    ``base_height == base_height_target`` for those environments.
+    """
+    asset: RigidObject = env.scene[asset_cfg.name]
+    base_z = asset.data.root_pos_w[:, 2]
+
+    # 平地或不使用 scanner 时，保留原逻辑。
+    if sensor_cfg is None:
+        return base_z
+
+    sensor: RayCaster = env.scene[sensor_cfg.name]
+    ray_hits_z = sensor.data.ray_hits_w[..., 2]
+    valid = torch.isfinite(ray_hits_z) & (torch.abs(ray_hits_z) <= 1.0e6)
+    valid_count = valid.sum(dim=1)
+
+    # 只对有效 ray 求平均，避免 Inf/NaN 参与 mean。不能直接使用
+    # ray_hits_z * valid，因为 Inf * 0 仍然可能产生 NaN。
+    safe_ray_hits_z = torch.where(valid, ray_hits_z, torch.zeros_like(ray_hits_z))
+    estimated_ground_z = safe_ray_hits_z.sum(dim=1) / valid_count.clamp(min=1)
+
+    # 所有 ray 都未命中时，令测得的 base height 恰好等于 target。
+    # 即该环境本步不因为 scanner 读数获得异常高度惩罚。
+    fallback_ground_z = base_z - base_height_target
+    estimated_ground_z = torch.where(valid_count > 0, estimated_ground_z, fallback_ground_z)
+    return base_z - estimated_ground_z
+
+
+def base_height_l2(
+    env: ManagerBasedRLEnv,
+    target_height: float,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    sensor_cfg: SceneEntityCfg | None = None,
+) -> torch.Tensor:
+    """Penalize the squared error of the base height above the estimated ground."""
+    base_height = _get_base_height(
+        env,
+        base_height_target=target_height,
+        asset_cfg=asset_cfg,
+        sensor_cfg=sensor_cfg,
+    )
+    return torch.square(base_height - target_height)
 
 
 def joint_pos_target_l2(env: ManagerBasedRLEnv, target: float, asset_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -26,6 +85,7 @@ def joint_pos_target_l2(env: ManagerBasedRLEnv, target: float, asset_cfg: SceneE
     joint_pos = wrap_to_pi(asset.data.joint_pos[:, asset_cfg.joint_ids])
     # compute the reward
     return torch.sum(torch.square(joint_pos - target), dim=1)
+
 
 # 足端滑动惩罚
 def feet_slip(
@@ -130,3 +190,26 @@ def feet_regulation(
     foot_height = torch.clamp(feet_pos_w[..., 2] - ground_z.unsqueeze(1), min=0.0)
     near_ground_weight = torch.exp(-foot_height / (0.025 * base_height_target))
     return torch.sum(torch.sum(torch.square(feet_xy_vel_w), dim=-1) * near_ground_weight, dim=1)
+
+
+def energy_new_actual(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    sigma_lin: float = 1000.0,
+    sigma_ang: float = 500.0,
+    clip_lin: float = 0.2,
+    clip_ang: float = 0.2,
+) -> torch.Tensor:
+    """Reward low joint mechanical power relative to forward and yaw speed."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    joint_vel = asset.data.joint_vel[:, asset_cfg.joint_ids]
+    joint_torque = asset.data.applied_torque[:, asset_cfg.joint_ids]
+    energy = torch.sum(torch.abs(joint_vel * joint_torque), dim=1)
+
+    base_lin_vel_x = asset.data.root_lin_vel_b[:, 0]
+    base_ang_vel_z = asset.data.root_ang_vel_b[:, 2]
+    denominator = (
+        sigma_lin * torch.clamp(torch.abs(base_lin_vel_x), min=clip_lin)
+        + sigma_ang * torch.clamp(torch.abs(base_ang_vel_z), min=clip_ang)
+    )
+    return torch.exp(-energy / denominator)     #奖励函数最大值是1

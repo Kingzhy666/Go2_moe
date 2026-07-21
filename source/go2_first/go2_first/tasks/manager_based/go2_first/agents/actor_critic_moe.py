@@ -21,8 +21,33 @@ from torch.distributions import Normal
 from rsl_rl.networks import EmpiricalNormalization, MLP
 
 
+def _check_finite(name: str, x: torch.Tensor) -> None:
+    """Raise immediately when a tensor contains NaN or Inf values."""
+    finite = torch.isfinite(x)
+    if bool(finite.all()):
+        return
+
+    x_detached = x.detach()
+    safe_x = torch.nan_to_num(x_detached)
+    if x_detached.ndim >= 2:
+        bad_envs = (~finite).any(dim=-1).nonzero(as_tuple=False).flatten()
+        location = f"env ids: {bad_envs[:20].tolist()}, "
+    else:
+        location = "non-batched tensor, "
+    raise RuntimeError(
+        f"{name} contains NaN/Inf; {location}"
+        f"min={safe_x.min().item()}, max={safe_x.max().item()}"
+    )
+
+
 class MoEEncoder(nn.Module):
-    """软 MoE 编码器：每个专家都计算一次，再按门控权重混合。"""
+    """软 MoE 编码器：每个专家都计算一次，再按门控权重混合。
+
+    ``experts[0]`` 到 ``experts[3]`` 没有预设语义或人工规则：它们的网络
+    结构完全相同，只是参数各自独立。门控网络和 PPO 的梯度会让它们按训练
+    数据自行分工；某个专家可能倾向于某类步态/速度/地形，也可能只是在不同
+    历史运动状态下提供互补特征。因而不能把专家编号直接解释为固定功能。
+    """
 
     def __init__(
         self,
@@ -34,14 +59,17 @@ class MoEEncoder(nn.Module):
     ) -> None:
         super().__init__()
         # 门控网络只输出“该多相信每个专家多少”的分数，长度等于专家数。
+        # 这不是硬编码的任务分派器；它同样由训练数据学习。
         self.gate = MLP(input_dim, num_experts, hidden_dims, activation)
         # 四个专家结构相同、参数不同；每个专家都把 450 维历史压缩到 32 维。
+        # 索引仅用于诊断：0、1、2、3 没有固定的行为含义。
         self.experts = nn.ModuleList(
             [MLP(input_dim, latent_dim, hidden_dims, activation) for _ in range(num_experts)]
         )
 
     def forward(self, history: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        # softmax 后每行权重之和为 1。例如 [0.7, 0.1, 0.1, 0.1] 代表主要采用专家 1。
+        # softmax 后每行权重之和为 1。例如 [0.7, 0.1, 0.1, 0.1] 代表主要采用
+        # experts[0]；注意 Python 索引从 0 开始，日志中的 expert_0 即这里的第一个专家。
         weights = torch.softmax(self.gate(history), dim=-1)
         # 输出形状为 [批量大小, 4 个专家, 32 维 latent]。
         expert_latents = torch.stack([expert(history) for expert in self.experts], dim=1)
@@ -149,14 +177,38 @@ class ActorCriticMoE(nn.Module):
 
     def _actor_mean(self, obs: TensorDict) -> torch.Tensor:
         history, current = self._actor_inputs(obs)
+        _check_finite("actor normalized history", history)
+        _check_finite("actor normalized current observation", current)
         # latent 是“最近 10 帧发生了什么”的浓缩描述。
         latent, _ = self.moe_encoder(history)
+        _check_finite("actor MoE latent", latent)
         # 当前帧负责即时反应，历史 latent 提供步态相位和近期运动趋势。
-        return self.actor(torch.cat((latent, current), dim=-1))
+        mean = self.actor(torch.cat((latent, current), dim=-1))
+        _check_finite("actor action mean", mean)
+        return mean
+
+    # def _update_distribution(self, obs: TensorDict) -> None:
+    #     mean = self._actor_mean(obs)
+    #     self.distribution = Normal(mean, self.std.expand_as(mean))
 
     def _update_distribution(self, obs: TensorDict) -> None:
         mean = self._actor_mean(obs)
-        self.distribution = Normal(mean, self.std.expand_as(mean))
+        _check_finite("action std before clamp", self.std)
+
+        # 防止 PPO 更新后动作噪声标准差变成负数或 NaN
+        with torch.no_grad():
+            self.std.nan_to_num_(
+                nan=0.2,
+                posinf=1.0,
+                neginf=1.0e-4,
+            )
+            self.std.clamp_(min=1.0e-4, max=2.0)
+        _check_finite("action std after clamp", self.std)
+
+        self.distribution = Normal(
+            mean,
+            self.std.expand_as(mean),
+    )
 
     def act(self, obs: TensorDict, **kwargs: dict[str, Any]) -> torch.Tensor:
         # 训练阶段：从高斯分布采样，保留一点随机探索。
@@ -171,7 +223,12 @@ class ActorCriticMoE(nn.Module):
     def evaluate(self, obs: TensorDict, **kwargs: dict[str, Any]) -> torch.Tensor:
         # Critic 只做“这个状态有多好”的打分，不产生关节动作。
         critic_obs = torch.cat([obs[group] for group in self.critic_obs_groups], dim=-1)
-        return self.critic(self.critic_obs_normalizer(critic_obs))
+        _check_finite("critic raw observation", critic_obs)
+        normalized_critic_obs = self.critic_obs_normalizer(critic_obs)
+        _check_finite("critic normalized observation", normalized_critic_obs)
+        value = self.critic(normalized_critic_obs)
+        _check_finite("critic value", value)
+        return value
 
     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
         assert self.distribution is not None
@@ -179,13 +236,27 @@ class ActorCriticMoE(nn.Module):
 
     def update_normalization(self, obs: TensorDict) -> None:
         # 收集新数据后更新均值/方差统计；这是归一化器的正常学习过程。
+        actor_obs = torch.cat((obs[self.history_obs_group], obs[self.current_obs_group]), dim=-1)
+        critic_obs = torch.cat([obs[group] for group in self.critic_obs_groups], dim=-1)
+
+        _check_finite("actor raw observation", actor_obs)
+        _check_finite("critic raw observation", critic_obs)
+
         if self.actor_obs_normalization:
-            self.actor_obs_normalizer.update(torch.cat((obs[self.history_obs_group], obs[self.current_obs_group]), dim=-1))
+            self.actor_obs_normalizer.update(actor_obs)
+            _check_finite("actor normalizer mean", self.actor_obs_normalizer.mean)
+            _check_finite("actor normalizer std", self.actor_obs_normalizer.std)
         if self.critic_obs_normalization:
-            self.critic_obs_normalizer.update(torch.cat([obs[group] for group in self.critic_obs_groups], dim=-1))
+            self.critic_obs_normalizer.update(critic_obs)
+            _check_finite("critic normalizer mean", self.critic_obs_normalizer.mean)
+            _check_finite("critic normalizer std", self.critic_obs_normalizer.std)
 
     @torch.no_grad()
     def get_gate_weights(self, obs: TensorDict) -> torch.Tensor:
-        """Return the V2 gate probabilities for debugging/evaluation."""
+        """返回每个样本对 expert_0..expert_N 的 softmax 门控概率，供诊断使用。
+
+        该值可用来回答“当前状态主要在用哪个专家”，但单次全局平均无法证明
+        该专家的具体职责；需要再按速度指令、地形类型或接触状态进行条件统计。
+        """
         history, _ = self._actor_inputs(obs)
         return torch.softmax(self.moe_encoder.gate(history), dim=-1)

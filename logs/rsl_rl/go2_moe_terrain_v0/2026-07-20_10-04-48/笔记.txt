@@ -1,0 +1,54 @@
+################################################################################
+                          Learning iteration 2997/2998                           
+
+                            Total steps: 196608000 
+                       Steps per second: 22851 
+                        Collection time: 7.561s 
+                          Learning time: 1.043s 
+                        Mean value loss: 0.0088
+                    Mean surrogate loss: -0.0044
+                      Mean entropy loss: -2.7327
+          Mean moe/expert_0_weight loss: 0.1849
+            Mean moe/expert_0_top1 loss: 0.2708
+          Mean moe/expert_1_weight loss: 0.4045
+            Mean moe/expert_1_top1 loss: 0.4635
+          Mean moe/expert_2_weight loss: 0.2745
+            Mean moe/expert_2_top1 loss: 0.2222
+          Mean moe/expert_3_weight loss: 0.1361
+            Mean moe/expert_3_top1 loss: 0.0436
+             Mean moe/gate_entropy loss: 0.6943
+          Mean moe/gate_confidence loss: 0.5651
+                            Mean reward: 61.37
+                    Mean episode length: 1000.00
+                  Mean action noise std: 0.19
+        Episode_Reward/track_lin_vel_xy: 1.8954
+         Episode_Reward/track_ang_vel_z: 0.9558
+       Episode_Reward/energy_new_actual: 0.7538
+    Episode_Reward/base_linear_velocity: -0.0100
+   Episode_Reward/base_angular_velocity: -0.0144
+     Episode_Reward/flat_orientation_l2: -0.0040
+  Episode_Reward/hip_joint_deviation_l1: -0.0150
+           Episode_Reward/joint_torques: -0.0316
+               Episode_Reward/joint_vel: -0.0094
+               Episode_Reward/joint_acc: -0.0646
+             Episode_Reward/action_rate: -0.0297
+               Episode_Reward/feet_slip: -0.0143
+          Episode_Reward/dof_pos_limits: -0.0019
+      Episode_Reward/undesired_contacts: -0.0131
+             Episode_Reward/base_height: -0.0006
+          Curriculum/lin_vel_cmd_levels: 2.0000
+              Curriculum/terrain_levels: 5.8486
+     Metrics/base_velocity/error_vel_xy: 0.1939
+    Metrics/base_velocity/error_vel_yaw: 0.1691
+           Episode_Termination/time_out: 0.9988
+       Episode_Termination/base_contact: 0.0012
+--------------------------------------------------------------------------------
+                         Iteration time: 8.60s
+                           Time elapsed: 02:19:37
+                                    ETA: 00:00:00
+
+Training time: 8401.56 seconds
+
+这一版是在2026-07-15_16-02-40这个基础上进行训练的，2026-07-15_16-02-40是对平地模型进行训练，
+也就是加入了复杂障碍物。然后现在这一版是改进了复杂障碍物，并且实现-0.5至0.5的转向。速度为0.2-2.0
+表现效果不错。

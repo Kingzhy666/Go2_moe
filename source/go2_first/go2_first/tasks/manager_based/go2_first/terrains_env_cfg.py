@@ -29,7 +29,7 @@ from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 from go2_first.assets.robot.unitree import UNITREE_GO2_CFG
 
 from . import mdp
-from .mdp.terrains import MOE_TERRAIN_CFG
+from .mdp.terrains import COBBLESTONE_ROAD_CFG
 
 
 # 固定 12 维策略动作的关节顺序，便于检查每一维动作对应哪条腿。
@@ -48,8 +48,9 @@ class Go2MoETerrainSceneCfg(InteractiveSceneCfg):
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
         terrain_type="generator",
-        terrain_generator=MOE_TERRAIN_CFG,
-        # 先从等级 0--2 开始；训练中由 terrain curriculum 逐步升级。
+        terrain_generator=COBBLESTONE_ROAD_CFG,
+        # 初始等级从 0--2 随机选择；这不是最大等级。
+        # 如果改成 5，训练一开始就会从 0--5 级随机开始，难度会明显变大。
         max_init_terrain_level=2,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
@@ -76,6 +77,14 @@ class Go2MoETerrainSceneCfg(InteractiveSceneCfg):
         debug_vis=False,
         mesh_prim_paths=["/World/ground"],
     )
+    height_scanner_small = RayCasterCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/base",
+        offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
+        ray_alignment="yaw",
+        pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=[0.4, 0.3]),
+        debug_vis=False,
+        mesh_prim_paths=["/World/ground"],
+    )
     contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True)
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
@@ -88,7 +97,7 @@ class Go2MoETerrainSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class MoETerrainCommandsCfg:
-    """复杂地形第一版只训练直线前进，速度为 0.2--1.0 m/s。"""
+    """复杂地形训练：前进速度 0--2.0 m/s，并加入缓和的转向命令。"""
 
     base_velocity = mdp.UniformLevelVelocityCommandCfg(
         asset_name="robot",
@@ -99,11 +108,19 @@ class MoETerrainCommandsCfg:
         heading_control_stiffness=0.5,
         debug_vis=True,
         ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(0.2, 1.0), lin_vel_y=(0.0, 0.0), ang_vel_z=(0.0, 0.0)
+            # 前进速度范围：0--2.0 m/s；不采样倒退速度。
+            lin_vel_x=(0.0, 2.0),
+            # 第一阶段仍不要求横向平移，避免同时学习侧移和转向。
+            lin_vel_y=(0.0, 0.0),
+            # 角速度范围：-0.5--0.5 rad/s，适合先在复杂地形中学习转弯。
+            # heading_command=False 时，这里直接作为 yaw 角速度指令使用。
+            ang_vel_z=(-0.5, 0.5),
         ),
-        # 即使速度课程触发，也不允许扩展到更快、横移或转向命令。
+        # 课程允许达到的最大范围；必须覆盖 ranges，否则课程会被限制住。
         limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(0.2, 1.0), lin_vel_y=(0.0, 0.0), ang_vel_z=(0.0, 0.0)
+            lin_vel_x=(0.0, 2.0),
+            lin_vel_y=(0.0, 0.0),
+            ang_vel_z=(-0.5, 0.5),
         ),
     )
 
@@ -123,7 +140,7 @@ class MoETerrainActionsCfg:
         use_default_offset=True,
         # 这里裁剪的是“默认站姿 + 动作”后的目标关节角，而不是原始网络输出。
         clip={
-            ".*_hip_joint": (-0.45, 0.45),
+            ".*_hip_joint": (-0.25, 0.25),
             "F[L,R]_thigh_joint": (0.35, 1.25),
             "R[L,R]_thigh_joint": (0.55, 1.45),
             ".*_calf_joint": (-2.00, -1.00),
@@ -246,68 +263,70 @@ class MoETerrainEventCfg:
         params={"position_range": (1.0, 1.0), "velocity_range": (0.0, 0.0)},
     )
 
-
 @configclass
 class MoETerrainRewardsCfg:
     """多地形速度跟踪奖励与稳定性惩罚。"""
 
     track_lin_vel_xy_exp = RewTerm(
-        func=mdp.track_lin_vel_xy_exp, weight=1.5, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
+        func=mdp.track_lin_vel_xy_exp, weight=2.0, params={"command_name": "base_velocity", "std": math.sqrt(0.5)}
     )
     track_ang_vel_z_exp = RewTerm(
-        func=mdp.track_ang_vel_z_exp, weight=0.75, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
+        func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.5)}
     )
     lin_vel_z_l2 = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     ang_vel_xy_l2 = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
-    dof_torques_l2 = RewTerm(func=mdp.joint_torques_l2, weight=-1.0e-5)
-    dof_acc_l2 = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7)
+    dof_torques_l2 = RewTerm(func=mdp.joint_torques_l2, weight=-1.0e-4)
+    dof_acc_l2 = RewTerm(func=mdp.joint_acc_l2, weight=-1.0e-7)
     action_rate_l2 = RewTerm(func=mdp.action_rate_l2, weight=-0.01)
     # 与 action_rate_l2 配合，避免动作频繁急转折；多地形中使用保守权重以保留跨台阶能力。
     # 惩罚动作二阶突变，减少腿部突然折返、抽动
     action_smoothness_l2 = RewTerm(func=mdp.ActionSmoothnessL2, weight=-0.01)
-    feet_air_time = RewTerm(
-        func=mdp.feet_air_time,
-        weight=0.05,
-        params={
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*foot"),
-            "command_name": "base_velocity",
-            "threshold": 0.3,
-        },
-    )
+    # feet_air_time = RewTerm(
+    #     func=mdp.feet_air_time,
+    #     weight=0.05,
+    #     params={
+    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*foot"),
+    #         "command_name": "base_velocity",
+    #         "threshold": 0.3,
+    #     },
+    # )
+    feet_air_time = None
     undesired_contacts = RewTerm(
         func=mdp.undesired_contacts,
-        weight=-5.0,
+        weight=-1.0,
         params={
-            "threshold": 1.0,
+            "threshold": 5.0,
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=[".*_thigh", ".*_calf"]),
         },
     )
-    flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-2.5)
+    # flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-2.0)
+    flat_orientation_l2 = None
     dof_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-0.0002)
     # 目标高度相对扫描到的脚下地形计算，因而上坡/台阶时不会错误地要求世界 z 恒为 0.38。
     base_height = RewTerm(
         func=mdp.base_height_l2,
-        weight=-30.0,
+        weight=-1.0,
         params={
             "target_height": 0.38,
             "asset_cfg": SceneEntityCfg("robot"),
-            "sensor_cfg": SceneEntityCfg("height_scanner"),
+            "sensor_cfg": SceneEntityCfg("height_scanner_small"),
         },
     )
-    feet_slip = RewTerm(
-        func=mdp.feet_slip,
-        weight=-0.04,
-        params={
-            "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
-        },
-    )
+    # feet_slip = RewTerm(
+    #     func=mdp.feet_slip,
+    #     weight=-0.04,
+    #     params={
+    #         "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
+    #         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
+    #     },
+    # )
+    feet_slip = None
     # 鼓励摆动腿先抬离地面再向前摆，降低扫地、踢台阶和落脚生硬的概率。
     # height_scanner 只在奖励计算中辅助估计地面高度，不会传入 Actor。
     # 摆动脚靠近地面时，不允许快速向前扫；鼓励“先抬脚、再摆腿、再落脚”，减少拖脚和踢台阶。
     feet_regulation = RewTerm(
         func=mdp.feet_regulation,
-        weight=-0.05,
+        weight=-0.01,
         params={
             "base_height_target": 0.38,
             "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
@@ -320,14 +339,14 @@ class MoETerrainRewardsCfg:
     # 轻微保持 hip 接近默认张开角，帮助降低内八趋势，但不限制正常摆腿。
     hip_joint_deviation_l1 = RewTerm(
         func=mdp.joint_deviation_l1,
-        weight=-0.05,
+        weight=-0.2,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint")},
     )
     # 多地形需要更多屈膝空间，因此这里比平地使用更轻的 thigh/calf 姿态约束。
     # 轻微限制大腿、小腿长期偏离默认姿态，配合已有的髋关节惩罚改善内八、外撇和过度蜷腿
     thigh_calf_joint_deviation_l1 = RewTerm(
         func=mdp.joint_deviation_l1,
-        weight=-0.01,
+        weight=-0.05,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*_(thigh|calf)_joint")},
     )
 
@@ -347,12 +366,15 @@ class MoETerrainTerminationsCfg:
 class MoETerrainCurriculumCfg:
     """速度保持在固定范围；根据行走距离调整 terrain difficulty。"""
 
+    # 速度课程：根据速度跟踪奖励扩大 lin_vel_x 的范围。
     lin_vel_cmd_levels = CurrTerm(func=mdp.lin_vel_cmd_levels)
+
+    # 地形课程：每个 episode 结束时，根据 terrain_levels_vel() 的结果升级/降级。
     terrain_levels = CurrTerm(func=mdp.terrain_levels_vel)
 
 
 @configclass
-class Go2MoETerrainEnvCfg(ManagerBasedRLEnvCfg):
+class MoEAeRTerrainEnvCfg(ManagerBasedRLEnvCfg):
     """Go2-MOE-v1：完整独立的 height scan + 混合地形 MoE 环境。"""
 
     scene: Go2MoETerrainSceneCfg = Go2MoETerrainSceneCfg(num_envs=4096, env_spacing=2.5)
@@ -374,6 +396,8 @@ class Go2MoETerrainEnvCfg(ManagerBasedRLEnvCfg):
 
         # 接触力每个物理步更新；height scan 每个控制步更新。
         self.scene.height_scanner.update_period = self.decimation * self.sim.dt
+        self.scene.height_scanner_small.update_period = self.decimation * self.sim.dt
         self.scene.contact_forces.update_period = self.sim.dt
-        # terrain_levels 存在时，TerrainGenerator 按难度行生成并允许环境升级/降级。
+        # 必须开启 curriculum=True，TerrainGenerator 才会按行生成递增难度的地形。
+        # terrain_levels 课程项负责在训练过程中把环境切换到不同的地形行。
         self.scene.terrain.terrain_generator.curriculum = True

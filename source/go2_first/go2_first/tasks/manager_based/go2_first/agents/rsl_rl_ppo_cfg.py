@@ -15,16 +15,18 @@ class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
     save_interval = 200
     experiment_name = "go2_flat"
     policy = RslRlPpoActorCriticCfg(
-        init_noise_std=1.0,
+        init_noise_std=0.5,
         actor_hidden_dims=[512, 256, 128],
         critic_hidden_dims=[512, 256, 128],
         activation="elu",
     )
     algorithm = RslRlPpoAlgorithmCfg(
+        # 使用项目内的 PPO 诊断实现，而不是 rsl_rl 包中默认的 PPO。
+        class_name="go2_first.tasks.manager_based.go2_first.agents.ppo:PPO",
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.01,
+        entropy_coef=0.003,
         num_learning_epochs=5,
         num_mini_batches=4,
         learning_rate=1.0e-3,
@@ -42,7 +44,10 @@ class MoEActorCriticCfg(RslRlPpoActorCriticCfg):
 
     # RSL-RL 会按“模块路径:类名”导入这个自定义网络。
     class_name: str = "go2_first.tasks.manager_based.go2_first.agents.actor_critic_moe:ActorCriticMoE"
-    # V2 先固定为 4 个专家；平地实验的目的只是确认 MoE 不破坏基础步态。
+    # V2 固定使用 4 个专家。expert_0 到 expert_3 只是网络索引，不对应
+    # “前进 / 后退 / 转弯 / 某种地形”等人工指定的职责；训练会根据历史观测
+    # 和 PPO 奖励，让它们自行形成互补的表征。要判断实际分工，应结合门控
+    # 权重与速度、地形等条件分组统计，不能仅凭编号下结论。
     num_experts: int = 4
     # 四个专家最终都输出同样大小的 32 维“历史摘要”。
     latent_dim: int = 32
